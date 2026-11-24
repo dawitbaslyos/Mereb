@@ -29,3 +29,7 @@ yarn-error.log*
 Thumbs.db
 .vscode/
 .idea/
+.agents/skills/firebase-*/
+.agents/skills/extension-*/
+.agents/skills/firestore-*/
+.agents/skills/xcode-*/

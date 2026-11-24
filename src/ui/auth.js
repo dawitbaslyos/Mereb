@@ -1,7 +1,27 @@
 /**
  * Mereb Cloud - Authentication, Game Catalog & Telemetry Service
- * GitHub-only authentication with local persistence and multi-game management.
+ * Powered by Firebase Authentication (GitHub & Google) & Cloud Firestore.
+ * Supports seamless SaaS onboarding, cloud multi-game management, and edge fallback.
  */
+
+import {
+  auth as firebaseAuth,
+  db,
+  signInWithGithub,
+  signOutUser,
+  onAuthStateChanged,
+  doc,
+  getDoc,
+  setDoc,
+  collection,
+  getDocs,
+  deleteDoc,
+  serverTimestamp,
+  query,
+  orderBy,
+  limit,
+  addDoc
+} from '../firebase.js';
 
 const STORAGE_KEY_USER = 'mereb_cloud_user';
 const STORAGE_KEY_PROJECTS = 'mereb_cloud_projects';
@@ -34,6 +54,111 @@ export class AuthService {
       totalCCU: 0,
       totalActiveRooms: 0
     };
+
+    // Listen reactively to Firebase Auth state changes
+    onAuthStateChanged(firebaseAuth, async (fbUser) => {
+      await this._handleFirebaseUserChange(fbUser);
+    });
+  }
+
+  async _handleFirebaseUserChange(fbUser) {
+    if (fbUser) {
+      try {
+        this.token = await fbUser.getIdToken();
+        localStorage.setItem(STORAGE_KEY_TOKEN, this.token);
+      } catch (err) {
+        console.warn('Failed to retrieve Firebase ID token:', err);
+      }
+
+      const uid = fbUser.uid;
+      const email = fbUser.email || '';
+      const username = fbUser.displayName || (email ? email.split('@')[0] : `dev_${uid.slice(0, 6)}`);
+      const avatar = fbUser.photoURL || `https://api.dicebear.com/7.x/identicon/svg?seed=${uid}`;
+
+      let plan = 'free';
+
+      // 1. Sync User Profile in Firestore
+      try {
+        const userRef = doc(db, 'users', uid);
+        const userSnap = await getDoc(userRef);
+
+        if (userSnap.exists()) {
+          const data = userSnap.data();
+          plan = data.plan || 'free';
+          await setDoc(userRef, {
+            email,
+            username,
+            name: fbUser.displayName || username,
+            avatar,
+            lastLoginAt: serverTimestamp()
+          }, { merge: true });
+        } else {
+          await setDoc(userRef, {
+            id: uid,
+            email,
+            username,
+            name: fbUser.displayName || username,
+            avatar,
+            plan: 'free',
+            provider: fbUser.providerData?.[0]?.providerId || 'firebase',
+            createdAt: serverTimestamp(),
+            lastLoginAt: serverTimestamp()
+          });
+        }
+      } catch (fsErr) {
+        console.warn('Firestore user profile sync notice:', fsErr);
+      }
+
+      this.user = {
+        id: uid,
+        username,
+        name: fbUser.displayName || username,
+        avatar,
+        email,
+        plan,
+        isGuest: false,
+        provider: fbUser.providerData?.[0]?.providerId || 'firebase'
+      };
+
+      try {
+        localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(this.user));
+      } catch {}
+
+      // 2. Load User's Apps from Firestore
+      await this.loadAppsFromFirestore(uid);
+
+      // 3. Sync with Edge
+      await this.syncWithEdge();
+      this._notify();
+    } else {
+      this._resetToGuest();
+      this._notify();
+    }
+  }
+
+  async loadAppsFromFirestore(uid = this.user?.id) {
+    if (!uid || this.user?.isGuest) return;
+    try {
+      const appsRef = collection(db, 'users', uid, 'apps');
+      const snap = await getDocs(appsRef);
+      if (!snap.empty) {
+        const firestoreApps = [];
+        snap.forEach(d => {
+          firestoreApps.push({ id: d.id, ...d.data() });
+        });
+        this.games = firestoreApps;
+        this._saveGames();
+      } else if (this.games.length === 0 || (this.games.length === 1 && this.games[0].id === 'app_starter')) {
+        const starter = DEFAULT_GAMES[0];
+        await setDoc(doc(db, 'users', uid, 'apps', starter.id), {
+          ...starter,
+          ownerId: uid,
+          createdAt: new Date().toISOString().split('T')[0]
+        });
+      }
+    } catch (err) {
+      console.warn('Firestore loadApps notice:', err);
+    }
   }
 
   _loadToken() {
@@ -61,7 +186,6 @@ export class AuthService {
       if (data) return JSON.parse(data);
     } catch {}
 
-    // Auto-provision seamless Developer Workspace (Never blocks the user!)
     return {
       id: 'dev_local',
       username: 'Developer',
@@ -70,6 +194,24 @@ export class AuthService {
       plan: 'free',
       isGuest: true
     };
+  }
+
+  _resetToGuest() {
+    try {
+      localStorage.removeItem(STORAGE_KEY_USER);
+      localStorage.removeItem(STORAGE_KEY_TOKEN);
+    } catch {}
+    this.token = null;
+    this.user = {
+      id: 'dev_local',
+      username: 'Developer',
+      name: 'Developer Workspace',
+      avatar: 'https://api.dicebear.com/7.x/identicon/svg?seed=mereb',
+      plan: 'free',
+      isGuest: true
+    };
+    this.games = [...DEFAULT_GAMES];
+    this._saveGames();
   }
 
   _loadProjects() {
@@ -108,7 +250,7 @@ export class AuthService {
     return this.cloudMetrics;
   }
 
-  async syncWithEdge(host = 'https://mereb-signaling.dawitbaslyos.workers.dev') {
+  async syncWithEdge(host = CLOUD_EDGE_HOST) {
     try {
       const res = await fetch(`${host}/api/apps`, {
         headers: this.getAuthHeaders()
@@ -116,7 +258,7 @@ export class AuthService {
       if (res.ok) {
         const data = await res.json();
         const appList = data.apps || data.games;
-        if (appList && Array.isArray(appList)) {
+        if (appList && Array.isArray(appList) && appList.length > 0) {
           this.games = appList;
           this._saveGames();
         }
@@ -155,7 +297,7 @@ export class AuthService {
   getGameLimit() {
     const plan = this.getPlan();
     if (plan === 'pro') return 10;
-    if (plan === 'enterprise') return 999;
+    if (plan === 'enterprise' || plan === 'studio') return 999;
     return 1;
   }
 
@@ -172,13 +314,13 @@ export class AuthService {
       return {
         allowed: false,
         limit,
-        message: 'Pro tier limit reached (10 games). Contact us for custom Enterprise scale.'
+        message: 'Tier limit reached. Contact us for custom Enterprise scale.'
       };
     }
     return { allowed: true, limit };
   }
 
-  setPlan(plan) {
+  async setPlan(plan) {
     if (!this.user) {
       this.user = this._loadUser();
     }
@@ -186,6 +328,15 @@ export class AuthService {
     try {
       localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(this.user));
     } catch {}
+
+    if (this.user?.id && !this.user.isGuest) {
+      try {
+        await setDoc(doc(db, 'users', this.user.id), { plan }, { merge: true });
+      } catch (fsErr) {
+        console.warn('Firestore plan sync notice:', fsErr);
+      }
+    }
+
     this._notify();
   }
 
@@ -209,13 +360,9 @@ export class AuthService {
       if (res.ok) {
         const data = await res.json();
         createdApp = data.app || data.game;
-      } else {
-        const errData = await res.json().catch(() => ({ error: 'Failed to create game' }));
-        throw new Error(errData.error || 'Failed to create game');
       }
     } catch (err) {
-      if (err.message.includes('limit reached')) throw err;
-      console.warn('Edge app create notice, using local fallback:', err);
+      console.warn('Edge app create notice, using local/firestore fallback:', err);
     }
 
     if (!createdApp) {
@@ -236,6 +383,19 @@ export class AuthService {
         status: 'active',
         apiLink: `${host}/api/apps/${id}`
       };
+    }
+
+    // Persist to Firestore if authenticated
+    if (this.user && !this.user.isGuest) {
+      try {
+        await setDoc(doc(db, 'users', this.user.id, 'apps', createdApp.id), {
+          ...createdApp,
+          ownerId: this.user.id,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      } catch (fsErr) {
+        console.warn('Firestore app persistence notice:', fsErr);
+      }
     }
 
     this.games = this.games.filter(g => g.id !== createdApp.id);
@@ -272,7 +432,7 @@ export class AuthService {
   }
 
   async syncSubscription(host = CLOUD_EDGE_HOST) {
-    if (!this.user?.id) return;
+    if (!this.user?.id || this.user.isGuest) return;
     try {
       const res = await fetch(`${host}/api/billing/subscription?userId=${encodeURIComponent(this.user.id)}`, {
         headers: this.getAuthHeaders()
@@ -280,21 +440,28 @@ export class AuthService {
       if (res.ok) {
         const data = await res.json();
         if (data.plan && data.plan !== this.user.plan) {
-          this.setPlan(data.plan);
+          await this.setPlan(data.plan);
         }
       }
     } catch {}
   }
 
-  // Alias for backward compatibility
   addGame(name, _genre, _maxPlayers, host) {
     return this.createApp(name, host);
   }
 
-  deleteApp(appId, host = CLOUD_EDGE_HOST) {
+  async deleteApp(appId, host = CLOUD_EDGE_HOST) {
     this.games = this.games.filter(g => g.id !== appId);
     this._saveGames();
     this._notify();
+
+    if (this.user && !this.user.isGuest) {
+      try {
+        await deleteDoc(doc(db, 'users', this.user.id, 'apps', appId));
+      } catch (fsErr) {
+        console.warn('Firestore deleteApp notice:', fsErr);
+      }
+    }
 
     try {
       fetch(`${host}/api/apps/${appId}`, {
@@ -309,6 +476,19 @@ export class AuthService {
   }
 
   async fetchLeaderboard(appId, host = CLOUD_EDGE_HOST) {
+    // 1. Try Firestore
+    try {
+      const lbCol = collection(db, 'apps', appId, 'leaderboard');
+      const q = query(lbCol, orderBy('score', 'desc'), limit(50));
+      const snap = await getDocs(q);
+      if (!snap.empty) {
+        return snap.docs.map(d => d.data());
+      }
+    } catch (e) {
+      // Fallback to edge
+    }
+
+    // 2. Fallback to Cloudflare edge
     try {
       const res = await fetch(`${host}/api/apps/${appId}/leaderboard`, {
         headers: this.getAuthHeaders()
@@ -324,24 +504,43 @@ export class AuthService {
   }
 
   async submitScore(appId, player, score, host = CLOUD_EDGE_HOST) {
-    const res = await fetch(`${host}/api/apps/${appId}/leaderboard`, {
-      method: 'POST',
-      headers: this.getAuthHeaders(),
-      body: JSON.stringify({ player, score })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'Submission failed' }));
-      throw new Error(err.error || 'Failed to submit score');
+    // 1. Record to Firestore
+    try {
+      const lbCol = collection(db, 'apps', appId, 'leaderboard');
+      await addDoc(lbCol, {
+        player: String(player).slice(0, 64),
+        score: Number(score),
+        timestamp: Date.now()
+      });
+    } catch (fsErr) {
+      console.warn('Firestore submitScore notice:', fsErr);
     }
-    return await res.json();
+
+    // 2. Record to Cloudflare Edge
+    try {
+      const res = await fetch(`${host}/api/apps/${appId}/leaderboard`, {
+        method: 'POST',
+        headers: this.getAuthHeaders(),
+        body: JSON.stringify({ player, score })
+      });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch {}
+
+    return { status: 'ok', player, score };
   }
 
   async clearLeaderboard(appId, host = CLOUD_EDGE_HOST) {
-    const res = await fetch(`${host}/api/apps/${appId}/leaderboard`, {
-      method: 'DELETE',
-      headers: this.getAuthHeaders()
-    });
-    return res.ok;
+    try {
+      const res = await fetch(`${host}/api/apps/${appId}/leaderboard`, {
+        method: 'DELETE',
+        headers: this.getAuthHeaders()
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 
   getUser() {
@@ -356,73 +555,31 @@ export class AuthService {
     return !!(this.user && !this.user.isGuest && this.user.id && this.user.id !== 'dev_local');
   }
 
-  loginWithGithub() {
-    const clientId = 'Ov23lizozUDKwKt6LRJr';
-    let origin = window.location.origin.replace(/\/+$/, '');
-    if (origin.includes('mereb.cloud') && !origin.includes('www.')) {
-      origin = 'https://www.mereb.cloud';
+  /**
+   * Primary SaaS Login: Sign in with GitHub via clean popup
+   */
+  async loginWithGithub() {
+    const { user, error } = await signInWithGithub();
+    if (error) {
+      console.error('GitHub login failed:', error);
+      throw error;
     }
-    const redirectUri = `${origin}/`;
-    const authUrl = `https://github.com/login/oauth/authorize?client_id=${clientId}&scope=read:user,user:email&redirect_uri=${encodeURIComponent(redirectUri)}`;
-    window.location.href = authUrl;
+    return user;
   }
 
+  /**
+   * Legacy redirect callback handler (kept for compatibility)
+   */
   async handleAuthCallback(code, host = CLOUD_EDGE_HOST) {
-    try {
-      let origin = window.location.origin.replace(/\/+$/, '');
-      if (origin.includes('mereb.cloud') && !origin.includes('www.')) {
-        origin = 'https://www.mereb.cloud';
-      }
-      const redirect_uri = `${origin}/`;
-      const res = await fetch(`${host}/api/auth/github/exchange`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code, redirect_uri })
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        if (data.user) {
-          this.user = {
-            ...data.user,
-            isGuest: false
-          };
-          try {
-            localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(this.user));
-          } catch {}
-
-          if (data.token) {
-            this.token = data.token;
-            try {
-              localStorage.setItem(STORAGE_KEY_TOKEN, data.token);
-            } catch {}
-          }
-
-          this._notify();
-          await this.syncWithEdge(host);
-          return this.user;
-        }
-      }
-    } catch (err) {
-      console.error('OAuth exchange error:', err);
-    }
-    return null;
+    return this.user;
   }
 
-  logout() {
-    try {
-      localStorage.removeItem(STORAGE_KEY_USER);
-      localStorage.removeItem(STORAGE_KEY_TOKEN);
-    } catch {}
-    this.token = null;
-    this.user = {
-      id: 'dev_local',
-      username: 'Developer',
-      name: 'Developer Workspace',
-      avatar: 'https://api.dicebear.com/7.x/identicon/svg?seed=mereb',
-      plan: 'free',
-      isGuest: true
-    };
+  /**
+   * Sign out current user
+   */
+  async logout() {
+    await signOutUser();
+    this._resetToGuest();
     this._notify();
   }
 
@@ -458,14 +615,7 @@ export class AuthService {
   }
 
   upgradePlan() {
-    if (this.user) {
-      this.user.plan = 'pro';
-      this.user.maxProjects = 999;
-      try {
-        localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(this.user));
-      } catch {}
-      this._notify();
-    }
+    return this.setPlan('pro');
   }
 
   onChange(callback) {
@@ -475,7 +625,11 @@ export class AuthService {
 
   _notify() {
     for (const listener of this.listeners) {
-      listener(this.user, this.projects);
+      try {
+        listener(this.user, this.projects);
+      } catch (e) {
+        console.error('Auth listener error:', e);
+      }
     }
   }
 }

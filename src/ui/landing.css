@@ -687,3 +687,118 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* ==========================================================================
+   MEREB SAAS AUTH MODAL
+   ========================================================================== */
+.mereb-auth-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(0, 0, 0, 0.75);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.mereb-auth-modal-overlay.active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.mereb-auth-modal-card {
+  position: relative;
+  background: #0e1012;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  width: 100%;
+  max-width: 400px;
+  padding: 32px 28px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  transform: translateY(8px) scale(0.98);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mereb-auth-modal-overlay.active .mereb-auth-modal-card {
+  transform: translateY(0) scale(1);
+}
+
+.mereb-auth-modal-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  background: transparent;
+  border: none;
+  color: var(--mut);
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 6px;
+  transition: color 0.15s, background 0.15s;
+}
+
+.mereb-auth-modal-close:hover {
+  color: var(--fg);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.mereb-auth-modal-header h3 {
+  font-size: 22px;
+  font-weight: 700;
+  margin: 0 0 8px 0;
+  color: var(--fg);
+  letter-spacing: -0.02em;
+}
+
+.mereb-auth-modal-header p {
+  font-size: 14px;
+  color: var(--mut);
+  margin: 0 0 24px 0;
+  line-height: 1.5;
+}
+
+.mereb-auth-modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-provider-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  font-size: 15px;
+  font-weight: 600;
+  padding: 12px 18px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.auth-provider-btn.github {
+  background: #24292f;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+}
+
+.auth-provider-btn.github:hover {
+  background: #2f363d;
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.mereb-auth-modal-footer {
+  margin-top: 20px;
+  font-size: 12px;
+  color: var(--mut);
+  line-height: 1.4;
+  text-align: center;
+}

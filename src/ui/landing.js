@@ -339,6 +339,26 @@ room.send("move", { x, y });</pre>
           </div>
         </div>
       </footer>
+
+      <!-- SaaS Authentication Modal -->
+      <div class="mereb-auth-modal-overlay" id="mereb-auth-modal">
+        <div class="mereb-auth-modal-card">
+          <button class="mereb-auth-modal-close" id="btn-close-auth-modal" aria-label="Close modal">&times;</button>
+          <div class="mereb-auth-modal-header">
+            <h3>Join Mereb Cloud</h3>
+            <p>Deploy serverless WebRTC multiplayer & matchmaking for web and indie games.</p>
+          </div>
+          <div class="mereb-auth-modal-actions">
+            <button class="auth-provider-btn github" id="btn-modal-github">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
+              <span>Continue with GitHub</span>
+            </button>
+          </div>
+          <div class="mereb-auth-modal-footer">
+            Free forever tier includes 1 game & 25 peak CCU. No credit card required.
+          </div>
+        </div>
+      </div>
     `;
 
     this._bindEvents();
@@ -348,14 +368,51 @@ room.send("move", { x, y });</pre>
     this._initHeroThree();
   }
 
+  openAuthModal() {
+    const modal = this.element.querySelector('#mereb-auth-modal');
+    if (modal) {
+      modal.classList.add('active');
+    }
+  }
+
+  closeAuthModal() {
+    const modal = this.element.querySelector('#mereb-auth-modal');
+    if (modal) {
+      modal.classList.remove('active');
+    }
+  }
+
   _bindEvents() {
     const handleAuthOrConsole = () => {
       if (auth.isSignedIn()) {
         if (this.onNavigateDashboard) this.onNavigateDashboard();
       } else {
-        auth.loginWithGithub();
+        this.openAuthModal();
       }
     };
+
+    // Auth Modal Controls
+    this.element.querySelector('#btn-close-auth-modal')?.addEventListener('click', () => {
+      this.closeAuthModal();
+    });
+
+    this.element.querySelector('#mereb-auth-modal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'mereb-auth-modal') {
+        this.closeAuthModal();
+      }
+    });
+
+    this.element.querySelector('#btn-modal-github')?.addEventListener('click', async () => {
+      try {
+        await auth.loginWithGithub();
+        this.closeAuthModal();
+        if (this.onNavigateDashboard) this.onNavigateDashboard();
+      } catch (err) {
+        if (err.code !== 'auth/popup-closed-by-user') {
+          alert(`GitHub login: ${err.message || err}`);
+        }
+      }
+    });
 
     // Nav action
     this.element.querySelector('#btn-nav-action')?.addEventListener('click', handleAuthOrConsole);

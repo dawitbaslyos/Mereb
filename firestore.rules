@@ -1,0 +1,30 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // User profile document: only the owner can read or write
+    match /users/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+      
+      // User's games / apps subcollection
+      match /apps/{appId} {
+        allow read, write: if request.auth != null && request.auth.uid == userId;
+      }
+    }
+
+    // Public / Shared Leaderboards for games
+    match /apps/{appId}/leaderboard/{entryId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.player is string 
+        && request.resource.data.player.size() > 0 
+        && request.resource.data.player.size() <= 64
+        && request.resource.data.score is number;
+      allow delete: if request.auth != null;
+    }
+
+    // Default deny for everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
