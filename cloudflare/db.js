@@ -13,16 +13,23 @@ export const PLAN_TIERS = {
     turnEnabled: false,
     rateLimitPerMin: 120
   },
-  pro: {
-    name: 'Pro',
-    maxGames: 10,
+  studio: {
+    name: 'Studio',
+    maxGames: 5,
     maxCCU: 250,
     turnEnabled: true,
     rateLimitPerMin: 1200
   },
-  studio: {
+  pro: {
     name: 'Studio',
-    maxGames: 50,
+    maxGames: 5,
+    maxCCU: 250,
+    turnEnabled: true,
+    rateLimitPerMin: 1200
+  },
+  team: {
+    name: 'Team',
+    maxGames: 999,
     maxCCU: 1000,
     turnEnabled: true,
     rateLimitPerMin: 6000
@@ -170,6 +177,72 @@ export async function createAppWithKeys(db, { id, name, ownerId }) {
     secretKeyDisplay: secDisplay,
     apiKey: publishableKey
   };
+}
+
+/**
+ * Creates a zero-signup instant sandbox app with a one-time claim token.
+ * Stores the claim token hash in api_keys (key_type = 'claim') so no D1 migration is required.
+ */
+export async function createInstantApp(db, { id, name }) {
+  const unclaimedOwnerId = `unclaimed_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const app = await createAppWithKeys(db, { id, name, ownerId: unclaimedOwnerId });
+
+  const claimToken = `claim_${crypto.randomUUID().replace(/-/g, '')}`;
+  const claimHash = await sha256(claimToken);
+  const claimDisplay = `${claimToken.slice(0, 10)}...`;
+
+  await db.prepare(
+    'INSERT INTO api_keys (id, app_id, key_prefix, key_hash, key_display, key_type, name) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).bind(crypto.randomUUID(), id, 'claim_', claimHash, claimDisplay, 'claim', 'One-Time Claim Token').run();
+
+  return {
+    ...app,
+    claimToken,
+    claimUrl: `https://www.mereb.cloud/#/claim?app=${encodeURIComponent(id)}&token=${encodeURIComponent(claimToken)}`
+  };
+}
+
+/**
+ * Claims an unclaimed instant app for an authenticated user using its claimToken.
+ */
+export async function claimInstantApp(db, { appId, claimToken, newOwnerId, userInfo = {} }) {
+  if (!appId || !claimToken || !newOwnerId) {
+    throw new Error('appId, claimToken, and authenticated user are required');
+  }
+
+  const app = await getAppById(db, appId);
+  if (!app) {
+    throw new Error(`App "${appId}" not found`);
+  }
+
+  const claimHash = await sha256(claimToken.trim());
+  const claimKey = await db.prepare(
+    `SELECT id FROM api_keys WHERE app_id = ? AND key_hash = ? AND key_type = 'claim'`
+  ).bind(appId, claimHash).first();
+
+  if (!claimKey) {
+    throw new Error('Invalid or already-used claim token');
+  }
+
+  // Ensure target owner exists in users table
+  await db.prepare(
+    `INSERT OR IGNORE INTO users (id, github_id, username, email, avatar_url, plan) VALUES (?, ?, ?, ?, ?, 'free')`
+  ).bind(
+    newOwnerId,
+    newOwnerId,
+    userInfo.username || 'Developer',
+    userInfo.email || '',
+    userInfo.avatar || ''
+  ).run();
+
+  // Transfer ownership & delete one-time claim token
+  await db.batch([
+    db.prepare('UPDATE apps SET owner_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').bind(newOwnerId, appId),
+    db.prepare('DELETE FROM api_keys WHERE id = ?').bind(claimKey.id)
+  ]);
+
+  const userApps = await getUserApps(db, newOwnerId);
+  return userApps.find(a => a.id === appId) || { id: appId, name: app.name, ownerId: newOwnerId, status: 'active' };
 }
 
 /**

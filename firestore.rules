@@ -1,11 +1,17 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    
-    // User profile document: only the owner can read or write
+
+    // User profile document: only the owner can read; cannot self-upgrade `plan`
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-      
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create: if request.auth != null
+        && request.auth.uid == userId
+        && (!('plan' in request.resource.data) || request.resource.data.plan == 'free');
+      allow update: if request.auth != null
+        && request.auth.uid == userId
+        && (!('plan' in request.resource.data) || request.resource.data.plan == resource.data.plan);
+
       // User's games / apps subcollection
       match /apps/{appId} {
         allow read, write: if request.auth != null && request.auth.uid == userId;
@@ -15,11 +21,12 @@ service cloud.firestore {
     // Public / Shared Leaderboards for games
     match /apps/{appId}/leaderboard/{entryId} {
       allow read: if true;
-      allow create, update: if request.resource.data.player is string 
-        && request.resource.data.player.size() > 0 
+      allow create, update: if request.resource.data.player is string
+        && request.resource.data.player.size() > 0
         && request.resource.data.player.size() <= 64
         && request.resource.data.score is number;
-      allow delete: if request.auth != null;
+      allow delete: if request.auth != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/apps/$(appId));
     }
 
     // Default deny for everything else

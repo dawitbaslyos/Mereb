@@ -74,6 +74,20 @@ class App {
       return;
     }
 
+    if (hash.startsWith('#/claim')) {
+      const qIdx = hash.indexOf('?');
+      if (qIdx !== -1) {
+        const claimParams = new URLSearchParams(hash.slice(qIdx + 1));
+        const appId = claimParams.get('app');
+        const token = claimParams.get('token');
+        if (appId && token) {
+          auth.setPendingClaim(appId, token);
+        }
+      }
+      this.showDashboardView();
+      return;
+    }
+
     if (params.has('room') || params.has('play') || hash === '#/play' || hash === '#play') {
       this.showGameView();
     } else if (hash === '#/dashboard' || hash === '#dashboard') {

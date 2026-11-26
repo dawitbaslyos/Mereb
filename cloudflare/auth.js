@@ -124,6 +124,79 @@ export async function verifySessionToken(token, secret = DEFAULT_SECRET) {
   }
 }
 
+// In-memory cache for Google Firebase JWKS public keys
+let cachedFirebaseKeys = null;
+let cachedFirebaseKeysExpiresAt = 0;
+
+async function getFirebasePublicKeys() {
+  const now = Date.now();
+  if (cachedFirebaseKeys && now < cachedFirebaseKeysExpiresAt) {
+    return cachedFirebaseKeys;
+  }
+  const res = await fetch('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com');
+  if (!res.ok) return null;
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+  const maxAgeSec = maxAgeMatch ? parseInt(maxAgeMatch[1], 10) : 3600;
+  const data = await res.json();
+  cachedFirebaseKeys = data.keys || [];
+  cachedFirebaseKeysExpiresAt = now + maxAgeSec * 1000;
+  return cachedFirebaseKeys;
+}
+
+/**
+ * Verifies a Firebase Auth RS256 ID token against Google's public JWKS.
+ * Returns decoded payload ({ sub, email, name, picture, ... }) or null.
+ */
+export async function verifyFirebaseIdToken(token, projectId = 'mereb-f3bdd') {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+
+  try {
+    const [encodedHeader, encodedPayload, encodedSignature] = parts;
+    const header = base64UrlDecode(encodedHeader);
+    const payload = base64UrlDecode(encodedPayload);
+
+    if (!header || header.alg !== 'RS256' || !header.kid) return null;
+    if (!payload || !payload.sub || !payload.exp) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.exp <= nowSec) return null;
+    if (payload.aud !== projectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
+
+    const keys = await getFirebasePublicKeys();
+    const jwk = keys?.find(k => k.kid === header.kid);
+    if (!jwk) return null;
+
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+
+    let base64Sig = encodedSignature.replace(/-/g, '+').replace(/_/g, '/');
+    while (base64Sig.length % 4) base64Sig += '=';
+    const sigBin = atob(base64Sig);
+    const sigBytes = new Uint8Array(sigBin.length);
+    for (let i = 0; i < sigBin.length; i++) {
+      sigBytes[i] = sigBin.charCodeAt(i);
+    }
+
+    const dataToVerify = new TextEncoder().encode(`${encodedHeader}.${encodedPayload}`);
+    const isValid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', cryptoKey, sigBytes, dataToVerify);
+    if (!isValid) return null;
+
+    return payload;
+  } catch (err) {
+    console.error('Firebase token verification error:', err);
+    return null;
+  }
+}
+
 /**
  * Generates RFC 5766 TURN REST API HMAC-SHA1 credential
  */

@@ -23,19 +23,43 @@ export class DashboardUI {
     this.chartAnimId = null;
 
     auth.onChange(() => {
+      this._processPendingClaimIfReady();
       this.render();
     });
 
-    // Auto-sync with Cloudflare Edge
-    auth.syncWithEdge().then(() => {
-      this.render();
-    });
+    // Auto-sync with Cloudflare Edge when signed in
+    if (auth.isSignedIn()) {
+      auth.syncWithEdge().then(() => {
+        this._processPendingClaimIfReady();
+        this.render();
+      });
+    }
 
     this.pollInterval = setInterval(() => {
-      auth.syncWithEdge();
-    }, 4000);
+      if (document.visibilityState === 'visible' && auth.isSignedIn()) {
+        auth.syncWithEdge();
+      }
+    }, 6000);
 
     this.render();
+  }
+
+  async _processPendingClaimIfReady() {
+    const pending = auth.getPendingClaim();
+    if (!pending || !auth.isSignedIn() || this._claimingPending) return;
+    this._claimingPending = true;
+    try {
+      const claimed = await auth.claimApp(pending.appId, pending.claimToken);
+      this._showToast(`Claimed "${claimed.name || pending.appId}" into your dashboard!`);
+      this.selectedGameId = claimed.id;
+      this.currentView = 'detail';
+      this.render();
+    } catch (err) {
+      this._showToast(err.message, 'error');
+      auth.clearPendingClaim();
+    } finally {
+      this._claimingPending = false;
+    }
   }
 
   destroy() {
@@ -94,10 +118,10 @@ export class DashboardUI {
             </div>
 
             <div class="dash-header-center">
-              <div class="plan-pill ${plan === 'pro' ? 'pro' : ''}">
+              <div class="plan-pill ${plan === 'studio' || plan === 'pro' || plan === 'team' ? 'pro' : ''}">
                 <span class="live-green-pulse"></span>
-                <span>Plan: <strong>${plan === 'free' ? 'FREE FOREVER' : 'PRO'}</strong> (${games.length}/${gameLimit === 999 ? '∞' : gameLimit} Games)</span>
-                ${plan === 'free' ? '<button class="btn-upgrade-pill" id="btn-upgrade-plan">Upgrade to Pro ($20/mo)</button>' : ''}
+                <span>Plan: <strong>${plan === 'free' ? 'FREE FOREVER' : plan.toUpperCase()}</strong> (${games.length}/${gameLimit === 999 ? '∞' : gameLimit} Games)</span>
+                ${plan === 'free' ? '<button class="btn-upgrade-pill" id="btn-upgrade-plan">Studio ($15/mo)</button>' : ''}
               </div>
             </div>
 
@@ -145,9 +169,19 @@ export class DashboardUI {
   // ==========================================
   _renderOverviewView({ games, totalCCU, totalRooms, messagesPerSec, plan, gameLimit }) {
     const isAtLimit = !auth.canAddGame().allowed;
+    const pendingClaim = auth.getPendingClaim();
 
     return `
       <div class="overview-container">
+        ${pendingClaim && !auth.isSignedIn() ? `
+          <div class="fast-connect-banner" style="margin-bottom: 20px; border-color: rgba(255,255,255,0.28);">
+            <div>
+              <h4>Ready to claim game: <code>${pendingClaim.appId}</code></h4>
+              <p>Sign in with GitHub above to attach this game to your account and see live rooms &amp; traction.</p>
+            </div>
+            <button class="origin-btn origin-btn-primary" id="btn-banner-claim-login">Sign in with GitHub →</button>
+          </div>
+        ` : ''}
         <!-- 3 Tremor Raw Metric Cards -->
         <div class="tremor-grid">
           <div class="tremor-card">
@@ -159,13 +193,13 @@ export class DashboardUI {
               <span class="tremor-metric-number">${totalCCU}</span>
               <span class="tremor-metric-unit">Players</span>
             </div>
-            <div class="tremor-metric-foot">Cloudflare Edge Durable Objects Tracking</div>
+            <div class="tremor-metric-foot">${totalRooms} active room${totalRooms === 1 ? '' : 's'} on Edge</div>
           </div>
 
           <div class="tremor-card">
             <div class="tremor-metric-header">
               <span class="tremor-metric-label">ACTIVE GAMES</span>
-              <span class="tremor-badge">${plan === 'free' ? 'FREE FOREVER' : 'PRO TIER'}</span>
+              <span class="tremor-badge">${plan === 'free' ? 'FREE FOREVER' : plan.toUpperCase()}</span>
             </div>
             <div class="tremor-metric-value-row">
               <span class="tremor-metric-number">${auth.getGames().length}</span>
@@ -173,7 +207,7 @@ export class DashboardUI {
             </div>
             <div class="tremor-metric-foot">
               ${isAtLimit
-                ? '<span>Limit reached • <a href="javascript:void(0)" id="link-upgrade-card" style="color: #ffffff; text-decoration: underline;">Upgrade to Pro ($20/mo)</a></span>'
+                ? '<span>Limit reached • <a href="javascript:void(0)" id="link-upgrade-card" style="color: #ffffff; text-decoration: underline;">Upgrade to Studio ($15/mo)</a></span>'
                 : '<span>Slots available for new games</span>'
               }
             </div>
@@ -181,21 +215,21 @@ export class DashboardUI {
 
           <div class="tremor-card">
             <div class="tremor-metric-header">
-              <span class="tremor-metric-label">MESSAGES / SEC</span>
-              <span class="tremor-badge">UDP + WS</span>
+              <span class="tremor-metric-label">ACTIVE ROOMS</span>
+              <span class="tremor-badge">WEBRTC P2P</span>
             </div>
             <div class="tremor-metric-value-row">
-              <span class="tremor-metric-number">${messagesPerSec}</span>
-              <span class="tremor-metric-unit">pkt/s</span>
+              <span class="tremor-metric-number">${totalRooms}</span>
+              <span class="tremor-metric-unit">Rooms</span>
             </div>
-            <div class="tremor-metric-foot">95.5% Bandwidth Saved (Fixed-Point Binary)</div>
+            <div class="tremor-metric-foot">Direct P2P DataChannels + Edge Matchmaking</div>
           </div>
         </div>
 
         <!-- Games Header Bar with Origin UI Search & Add Game Button -->
         <div class="games-section-bar">
           <div class="section-title-group">
-            <h2 class="section-title">Games & Multiplayer Endpoints</h2>
+            <h2 class="section-title">Games &amp; Multiplayer Endpoints</h2>
             <span class="games-count-badge">${games.length} total</span>
           </div>
 
@@ -204,6 +238,10 @@ export class DashboardUI {
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
               <input type="text" id="games-search-input" class="games-search-input" placeholder="Search games by name or id..." value="${this.searchQuery}" />
             </div>
+
+            <button class="origin-btn origin-btn-sm" id="btn-claim-game-modal" title="Claim a game integrated without sign-up">
+              <span>Claim Game</span>
+            </button>
 
             <button class="origin-btn origin-btn-primary ${isAtLimit ? 'disabled' : ''}" id="btn-add-game-modal">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -277,7 +315,8 @@ export class DashboardUI {
     }
 
     const gameRooms = activeRooms.filter(r => r.appId === game.id);
-    const gameCCU = gameRooms.length * 2;
+    const gameCCU = gameRooms.reduce((sum, r) => sum + (r.playerCount || 0), 0);
+    const hasLiveTraffic = gameRooms.length > 0;
     const wsUrl = `${wsProtoHost}/v1/${game.id}/room123?key=${game.apiKey || 'pk_live_' + game.id}`;
     const restBroadcastUrl = `${host}/v1/${game.id}/room123/broadcast`;
     const leaderboardUrl = `${host}/api/apps/${game.id}/leaderboard`;
@@ -325,44 +364,44 @@ Inspect my game files and implement Mereb netcode end-to-end with full productio
 
         <!-- Upper Main Section: Tremor Raw Canvas Chart + 2 Stat Boxes -->
         <div class="detail-top-grid">
-          <!-- Real-Time Animated Canvas Chart -->
+          <!-- Real-Time Edge Telemetry -->
           <div class="chart-panel">
             <div class="chart-header">
-              <span class="chart-title">Real-Time Latency & Throughput (WebRTC UDP)</span>
+              <span class="chart-title">Live Edge Room &amp; CCU Telemetry</span>
               <div class="chart-legend">
                 <span class="live-green-pulse"></span>
-                <span>Sub-15ms Edge Route Active</span>
+                <span>${hasLiveTraffic ? `${gameRooms.length} Active Room${gameRooms.length === 1 ? '' : 's'}` : 'Waiting for first player connection'}</span>
               </div>
             </div>
             <div class="chart-canvas-wrap">
-              <canvas id="live-latency-chart" width="700" height="180"></canvas>
+              <canvas id="live-latency-chart" width="700" height="180" data-ccu="${gameCCU}" data-rooms="${gameRooms.length}"></canvas>
             </div>
             <div class="chart-footer-metrics">
-              <span>Avg Latency: <strong>11.4 ms</strong></span>
-              <span>Jitter: <strong>0.8 ms</strong></span>
-              <span>Packet Loss: <strong>0.00%</strong></span>
-              <span>Binary Compression: <strong>95.5%</strong></span>
+              <span>Live CCU: <strong>${gameCCU}</strong></span>
+              <span>Active Rooms: <strong>${gameRooms.length}</strong></span>
+              <span>Transport: <strong>${hasLiveTraffic ? 'WebRTC P2P' : 'Idle'}</strong></span>
+              <span>Edge Status: <strong>Ready</strong></span>
             </div>
           </div>
 
           <!-- Right 2 Stat Cards -->
           <div class="detail-stat-column">
             <div class="detail-stat-box">
-              <div class="stat-box-label">CURRENT CCU / PEAK</div>
+              <div class="stat-box-label">CURRENT CCU / FREE CAP</div>
               <div class="stat-box-val-row">
                 <span class="stat-val-main">${gameCCU}</span>
-                <span class="stat-val-sub">/ ${Math.max(gameCCU * 3, 24)} Peak</span>
+                <span class="stat-val-sub">/ 25 Free Cap</span>
               </div>
-              <div class="stat-box-foot">Active player sessions across global edge</div>
+              <div class="stat-box-foot">Live player sessions on Cloudflare Edge</div>
             </div>
 
             <div class="detail-stat-box">
-              <div class="stat-box-label">THROUGHPUT / SEC</div>
+              <div class="stat-box-label">ACTIVE ROOMS</div>
               <div class="stat-box-val-row">
-                <span class="stat-val-main">${Math.max(60, gameCCU * 30)}</span>
-                <span class="stat-val-sub">pkt/s</span>
+                <span class="stat-val-main">${gameRooms.length}</span>
+                <span class="stat-val-sub">rooms</span>
               </div>
-              <div class="stat-box-foot">Sub-15ms UDP DataChannel delivery</div>
+              <div class="stat-box-foot">${hasLiveTraffic ? 'Direct P2P DataChannels active' : 'Connect a client using your App ID to test'}</div>
             </div>
           </div>
         </div>
@@ -707,9 +746,23 @@ npx wrangler deploy</code></pre>
       });
     }
 
-    // Add Game Modal Button
+    // Add Game & Claim Game Modal Buttons
     this.element.querySelector('#btn-add-game-modal')?.addEventListener('click', () => {
       this._openAddGameModal();
+    });
+
+    this.element.querySelector('#btn-claim-game-modal')?.addEventListener('click', () => {
+      this._openClaimGameModal();
+    });
+
+    this.element.querySelector('#btn-banner-claim-login')?.addEventListener('click', async () => {
+      try {
+        await auth.loginWithGithub();
+      } catch (err) {
+        if (err.code !== 'auth/popup-closed-by-user') {
+          this._showToast(`GitHub login: ${err.message || err}`, 'error');
+        }
+      }
     });
 
     // Connect Edge Domain Button
@@ -950,20 +1003,80 @@ Inspect my game files and implement Mereb netcode end-to-end with full productio
   }
 
   // ==========================================
+  // Claim Unclaimed Game Modal
+  // ==========================================
+  _openClaimGameModal() {
+    if (!auth.isSignedIn()) {
+      this._showToast('Sign in with GitHub first to claim a game.', 'error');
+      return;
+    }
+
+    const pending = auth.getPendingClaim();
+    const modal = document.createElement('div');
+    modal.className = 'modal-backdrop';
+    modal.innerHTML = `
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <h3>Claim Existing Game</h3>
+          <button class="modal-close" id="claim-close-btn">&times;</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-note" style="margin-bottom: 12px;">
+            Already integrated Mereb without signing up? Paste the <code>appId</code> and <code>claimToken</code> your AI helper printed.
+          </p>
+          <label class="modal-label">APP ID</label>
+          <input type="text" id="claim-app-id" class="modal-input" placeholder="e.g. neon-drift-a1b2c3" value="${pending?.appId || ''}" style="margin-bottom: 12px;" />
+          <label class="modal-label">CLAIM TOKEN</label>
+          <input type="text" id="claim-token" class="modal-input" placeholder="e.g. claim_..." value="${pending?.claimToken || ''}" />
+        </div>
+        <div class="modal-footer">
+          <button class="origin-btn origin-btn-sm" id="claim-cancel-btn">Cancel</button>
+          <button class="origin-btn origin-btn-primary origin-btn-sm" id="claim-submit-btn">Claim Game</button>
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(modal);
+    const close = () => modal.remove();
+    modal.querySelector('#claim-close-btn').onclick = close;
+    modal.querySelector('#claim-cancel-btn').onclick = close;
+
+    modal.querySelector('#claim-submit-btn').onclick = async () => {
+      const appId = modal.querySelector('#claim-app-id').value;
+      const claimToken = modal.querySelector('#claim-token').value;
+      if (!appId.trim() || !claimToken.trim()) {
+        this._showToast('Both App ID and Claim Token are required.', 'error');
+        return;
+      }
+      const btn = modal.querySelector('#claim-submit-btn');
+      btn.disabled = true;
+      btn.textContent = 'Claiming...';
+      try {
+        const claimed = await auth.claimApp(appId, claimToken);
+        close();
+        this.selectedGameId = claimed.id;
+        this.currentView = 'detail';
+        this.render();
+        this._showToast(`Claimed "${claimed.name || claimed.id}"!`);
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = 'Claim Game';
+        this._showToast(err.message, 'error');
+      }
+    };
+  }
+
+  // ==========================================
   // Plan Upgrade Prompt
   // ==========================================
   async _promptPlanUpgrade(customMsg = null) {
-    const msg = customMsg || 'Upgrade to Mereb Pro ($20/month) to unlock unlimited games, 250 CCU, and Dedicated VPS matchmaking.';
-    if (confirm(`${msg}\n\nProceed to Polar checkout?`)) {
+    const msg = customMsg || 'Upgrade to Mereb Studio ($15/month) for up to 5 games, metered TURN relays, and expanded CCU.';
+    if (confirm(`${msg}\n\nProceed to Studio checkout?`)) {
       try {
-        const checkout = await auth.createPolarCheckout('pro');
+        const checkout = await auth.createPolarCheckout('studio');
         if (checkout && checkout.url) {
           if (checkout.mode === 'demo') {
-            if (confirm(`${checkout.message}\n\nActivate Pro locally for testing now?`)) {
-              auth.setPlan('pro');
-              this._showToast('Workspace activated as Pro for testing!');
-              this.render();
-            }
+            this._showToast('Studio & Team billing is opening soon — your first game is free forever!');
           } else {
             window.open(checkout.url, '_blank');
           }
@@ -975,7 +1088,7 @@ Inspect my game files and implement Mereb netcode end-to-end with full productio
   }
 
   // ==========================================
-  // Real-Time Animated Canvas Chart (Tremor Raw Monochrome)
+  // Honest Real-Time Edge Telemetry Canvas
   // ==========================================
   _startChartAnimation() {
     const canvas = this.element.querySelector('#live-latency-chart');
@@ -985,90 +1098,43 @@ Inspect my game files and implement Mereb netcode end-to-end with full productio
 
     if (this.chartAnimId) cancelAnimationFrame(this.chartAnimId);
 
-    const points = [];
-    for (let i = 0; i < 40; i++) {
-      points.push(11 + Math.sin(i * 0.4) * 2 + (Math.random() - 0.5) * 1.5);
+    const ccu = parseInt(canvas.getAttribute('data-ccu') || '0', 10);
+    const rooms = parseInt(canvas.getAttribute('data-rooms') || '0', 10);
+    const w = canvas.width;
+    const h = canvas.height;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Subtle hairline monochrome grid lines
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+    ctx.lineWidth = 1;
+    for (let y = 30; y < h; y += 40) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
     }
 
-    let tick = 0;
-    const renderChart = () => {
-      this.chartAnimId = requestAnimationFrame(renderChart);
-      tick++;
+    const baseY = ccu > 0 ? Math.max(36, h - 28 - Math.min(ccu, 25) * 4.5) : h - 24;
 
-      if (tick % 6 === 0) {
-        points.shift();
-        points.push(11 + Math.sin(Date.now() * 0.003) * 2.5 + (Math.random() - 0.5) * 1.5);
-      }
+    // Baseline / Active CCU level
+    ctx.beginPath();
+    ctx.moveTo(0, baseY);
+    ctx.lineTo(w, baseY);
+    ctx.strokeStyle = ccu > 0 ? '#ffffff' : 'rgba(255, 255, 255, 0.28)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
 
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      const w = canvas.width;
-      const h = canvas.height;
-      const step = w / (points.length - 1);
-
-      // Subtle hairline monochrome grid lines
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.04)';
-      ctx.lineWidth = 1;
-      for (let y = 30; y < h; y += 40) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(w, y);
-        ctx.stroke();
-      }
-
-      // Fill Gradient under curve (Subtle white translucent wash)
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.12)');
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
-
-      ctx.beginPath();
-      ctx.moveTo(0, h);
-      for (let i = 0; i < points.length; i++) {
-        const x = i * step;
-        const y = h - (points[i] * 6.5);
-        if (i === 0) ctx.lineTo(x, y);
-        else {
-          const prevX = (i - 1) * step;
-          const prevY = h - (points[i - 1] * 6.5);
-          const cpX = (prevX + x) / 2;
-          ctx.bezierCurveTo(cpX, prevY, cpX, y, x, y);
-        }
-      }
-      ctx.lineTo(w, h);
-      ctx.closePath();
-      ctx.fillStyle = grad;
-      ctx.fill();
-
-      // High-contrast pure white telemetry line
-      ctx.beginPath();
-      for (let i = 0; i < points.length; i++) {
-        const x = i * step;
-        const y = h - (points[i] * 6.5);
-        if (i === 0) ctx.moveTo(x, y);
-        else {
-          const prevX = (i - 1) * step;
-          const prevY = h - (points[i - 1] * 6.5);
-          const cpX = (prevX + x) / 2;
-          ctx.bezierCurveTo(cpX, prevY, cpX, y, x, y);
-        }
-      }
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Current Value Dot
-      const lastX = (points.length - 1) * step;
-      const lastY = h - (points[points.length - 1] * 6.5);
-      ctx.fillStyle = '#ffffff';
-      ctx.shadowColor = '#ffffff';
-      ctx.shadowBlur = 8;
-      ctx.beginPath();
-      ctx.arc(lastX, lastY, 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-    };
-
-    renderChart();
+    ctx.fillStyle = ccu > 0 ? '#ffffff' : 'rgba(255, 255, 255, 0.5)';
+    ctx.font = '13px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      ccu > 0
+        ? `Live: ${ccu} player${ccu === 1 ? '' : 's'} across ${rooms} active room${rooms === 1 ? '' : 's'}`
+        : 'Waiting for first player connection — 0 active rooms',
+      w / 2,
+      h / 2 - 6
+    );
   }
 
   _escapeHtml(str) {

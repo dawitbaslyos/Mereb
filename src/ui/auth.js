@@ -251,7 +251,11 @@ export class AuthService {
   }
 
   async syncWithEdge(host = CLOUD_EDGE_HOST) {
+    if (!this.isSignedIn()) return;
     try {
+      if (firebaseAuth.currentUser) {
+        this.token = await firebaseAuth.currentUser.getIdToken();
+      }
       const res = await fetch(`${host}/api/apps`, {
         headers: this.getAuthHeaders()
       });
@@ -259,7 +263,18 @@ export class AuthService {
         const data = await res.json();
         const appList = data.apps || data.games;
         if (appList && Array.isArray(appList) && appList.length > 0) {
-          this.games = appList;
+          const statsById = new Map(appList.map(a => [a.id, a]));
+          // Merge edge telemetry into Firestore-backed games list
+          const merged = this.games.map(g => {
+            const edge = statsById.get(g.id);
+            return edge ? { ...g, activeCCU: edge.activeCCU || 0, activeRooms: edge.activeRooms || 0 } : g;
+          });
+          for (const edgeApp of appList) {
+            if (!merged.some(g => g.id === edgeApp.id)) {
+              merged.push(edgeApp);
+            }
+          }
+          this.games = merged;
           this._saveGames();
         }
         if (data.metrics) {
@@ -296,8 +311,8 @@ export class AuthService {
 
   getGameLimit() {
     const plan = this.getPlan();
-    if (plan === 'pro') return 10;
-    if (plan === 'enterprise' || plan === 'studio') return 999;
+    if (plan === 'studio' || plan === 'pro') return 5;
+    if (plan === 'team' || plan === 'enterprise') return 999;
     return 1;
   }
 
@@ -308,16 +323,74 @@ export class AuthService {
         return {
           allowed: false,
           limit,
-          message: 'Free tier is limited to 1 game. Upgrade to Pro ($20/mo) for up to 10 games.'
+          message: 'Free tier includes 1 game. Upgrade to Studio ($15/mo) for up to 5 games.'
         };
       }
       return {
         allowed: false,
         limit,
-        message: 'Tier limit reached. Contact us for custom Enterprise scale.'
+        message: 'Studio limit reached (5 games). Upgrade to Team ($40/mo) for unlimited games.'
       };
     }
     return { allowed: true, limit };
+  }
+
+  setPendingClaim(appId, claimToken) {
+    try {
+      sessionStorage.setItem('mereb_pending_claim', JSON.stringify({ appId, claimToken }));
+    } catch {}
+  }
+
+  getPendingClaim() {
+    try {
+      const raw = sessionStorage.getItem('mereb_pending_claim');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  clearPendingClaim() {
+    try {
+      sessionStorage.removeItem('mereb_pending_claim');
+    } catch {}
+  }
+
+  async claimApp(appId, claimToken, host = CLOUD_EDGE_HOST) {
+    if (!this.isSignedIn()) {
+      this.setPendingClaim(appId, claimToken);
+      throw new Error('Please sign in with GitHub to claim this game.');
+    }
+    if (firebaseAuth.currentUser) {
+      this.token = await firebaseAuth.currentUser.getIdToken();
+    }
+    const res = await fetch(`${host}/api/apps/claim`, {
+      method: 'POST',
+      headers: this.getAuthHeaders(),
+      body: JSON.stringify({ appId: appId.trim(), claimToken: claimToken.trim() })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not claim game');
+    }
+    const claimed = data.app;
+    if (claimed) {
+      try {
+        await setDoc(doc(db, 'users', this.user.id, 'apps', claimed.id), {
+          ...claimed,
+          ownerId: this.user.id,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      } catch (fsErr) {
+        console.warn('Firestore claim save notice:', fsErr);
+      }
+      this.games = this.games.filter(g => g.id !== claimed.id);
+      this.games.unshift(claimed);
+      this._saveGames();
+      this.clearPendingClaim();
+      this._notify();
+    }
+    return claimed;
   }
 
   async setPlan(plan) {
@@ -328,15 +401,6 @@ export class AuthService {
     try {
       localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(this.user));
     } catch {}
-
-    if (this.user?.id && !this.user.isGuest) {
-      try {
-        await setDoc(doc(db, 'users', this.user.id), { plan }, { merge: true });
-      } catch (fsErr) {
-        console.warn('Firestore plan sync notice:', fsErr);
-      }
-    }
-
     this._notify();
   }
 

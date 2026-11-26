@@ -7,6 +7,7 @@ import {
   sha256,
   createSessionToken,
   verifySessionToken,
+  verifyFirebaseIdToken,
   generateTurnHmac,
   verifyPolarWebhook
 } from './auth.js';
@@ -18,6 +19,8 @@ import {
   getUserApps,
   getAppById,
   createAppWithKeys,
+  createInstantApp,
+  claimInstantApp,
   deleteApp,
   validateApiKey,
   getLeaderboard,
@@ -1150,7 +1153,7 @@ export default {
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type, Upgrade, Authorization, X-Mereb-App-Id'
+          'Access-Control-Allow-Headers': 'Content-Type, Upgrade, Authorization, X-Mereb-User-Id, X-Mereb-App-Id'
         }
       });
     }
@@ -1440,7 +1443,7 @@ export default {
 };
 
 /**
- * Extracts and verifies developer session from Authorization Bearer or Cookie
+ * Extracts and verifies developer session from Firebase ID Token (Bearer) or legacy JWT Cookie/Bearer
  */
 async function getAuthenticatedUser(request, env) {
   const authHeader = request.headers.get('Authorization') || '';
@@ -1454,6 +1457,33 @@ async function getAuthenticatedUser(request, env) {
   }
 
   if (token) {
+    // 1. Verify Firebase Auth RS256 ID Token
+    const fbPayload = await verifyFirebaseIdToken(token, env.FIREBASE_PROJECT_ID || 'mereb-f3bdd');
+    if (fbPayload && fbPayload.sub) {
+      const username = fbPayload.name || (fbPayload.email ? fbPayload.email.split('@')[0] : fbPayload.sub);
+      if (env.DB) {
+        try {
+          const existing = await getUserById(env.DB, fbPayload.sub);
+          if (existing) return existing;
+          await env.DB.prepare(
+            `INSERT OR IGNORE INTO users (id, github_id, username, email, avatar_url, plan) VALUES (?, ?, ?, ?, ?, 'free')`
+          ).bind(fbPayload.sub, fbPayload.sub, username, fbPayload.email || '', fbPayload.picture || '').run();
+          const created = await getUserById(env.DB, fbPayload.sub);
+          if (created) return created;
+        } catch (dbErr) {
+          console.error('D1 Firebase user sync notice:', dbErr);
+        }
+      }
+      return {
+        id: fbPayload.sub,
+        username,
+        email: fbPayload.email || '',
+        avatar: fbPayload.picture || '',
+        plan: 'free'
+      };
+    }
+
+    // 2. Fallback: Legacy HMAC-SHA256 Session Token
     const payload = await verifySessionToken(token, env.SESSION_SECRET);
     if (payload && payload.sub) {
       if (env.DB) {
@@ -1462,15 +1492,6 @@ async function getAuthenticatedUser(request, env) {
       }
       return { id: payload.sub, username: payload.username, plan: payload.plan || 'free' };
     }
-  }
-
-  const devUserId = request.headers.get('X-Mereb-User-Id');
-  if (devUserId) {
-    if (env.DB) {
-      const u = await getUserById(env.DB, devUserId);
-      if (u) return u;
-    }
-    return { id: devUserId, username: 'Developer', plan: 'free' };
   }
 
   return null;
@@ -1532,11 +1553,51 @@ async function handleD1CatalogAPI(request, url, env) {
     }
   }
 
-  // 2. Apps API: /api/apps or /api/games
+  // 2. Zero-Signup Instant Provision & Claim APIs
+  if (parts[1] === 'apps' && parts[2] === 'instant' && request.method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const rawName = (body.name || 'my-game').trim().slice(0, 64);
+    const slug = rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'game';
+    const suffix = crypto.randomUUID().replace(/-/g, '').slice(0, 6);
+    const id = `${slug.slice(0, 24)}-${suffix}`;
+    const created = await createInstantApp(env.DB, { id, name: rawName });
+    return new Response(JSON.stringify({
+      status: 'created',
+      app: {
+        id: created.id,
+        name: created.name,
+        apiKey: created.publishableKey,
+        publishableKey: created.publishableKey,
+        status: created.status,
+        createdAt: created.createdAt
+      },
+      claimToken: created.claimToken,
+      claimUrl: created.claimUrl
+    }, null, 2), { status: 201, headers });
+  }
+
+  if (parts[1] === 'apps' && parts[2] === 'claim' && request.method === 'POST') {
+    if (!user) {
+      return new Response(JSON.stringify({ error: 'Sign in with GitHub to claim this game.' }), { status: 401, headers });
+    }
+    const body = await request.json().catch(() => ({}));
+    try {
+      const claimed = await claimInstantApp(env.DB, {
+        appId: body.appId,
+        claimToken: body.claimToken,
+        newOwnerId: user.id,
+        userInfo: user
+      });
+      return new Response(JSON.stringify({ status: 'claimed', app: claimed }, null, 2), { headers });
+    } catch (err) {
+      return new Response(JSON.stringify({ error: err.message }), { status: 400, headers });
+    }
+  }
+
+  // 3. Apps API: /api/apps or /api/games
   if (parts[1] === 'apps' || parts[1] === 'games') {
     if (request.method === 'GET') {
-      const targetUserId = user?.id || url.searchParams.get('userId') || request.headers.get('X-Mereb-User-Id') || 'dev_local';
-      const apps = await getUserApps(env.DB, targetUserId);
+      const apps = user ? await getUserApps(env.DB, user.id) : [];
 
       // Fetch live telemetry from studio catalog
       let liveRooms = [];
@@ -1563,7 +1624,8 @@ async function handleD1CatalogAPI(request, url, env) {
         status: 'ok',
         apps: appsWithStats,
         games: appsWithStats,
-        user: user || { id: targetUserId, username: 'Developer', plan: 'free' }
+        activeRooms: liveRooms.filter(r => apps.some(a => a.id === r.appId)),
+        user: user || { id: 'dev_local', username: 'Developer', plan: 'free' }
       }, null, 2), { headers });
     }
 
@@ -1581,7 +1643,7 @@ async function handleD1CatalogAPI(request, url, env) {
       const tier = PLAN_TIERS[user.plan || 'free'] || PLAN_TIERS.free;
       if (userApps.length >= tier.maxGames) {
         return new Response(JSON.stringify({
-          error: `${tier.name} tier limit reached (${tier.maxGames} game${tier.maxGames > 1 ? 's' : ''}). Upgrade to Pro to create more games.`,
+          error: `${tier.name} tier limit reached (${tier.maxGames} game${tier.maxGames > 1 ? 's' : ''}). Upgrade to Studio to create more games.`,
           code: 'PLAN_LIMIT_EXCEEDED'
         }), { status: 403, headers });
       }
@@ -1595,12 +1657,15 @@ async function handleD1CatalogAPI(request, url, env) {
     }
 
     if (request.method === 'DELETE') {
+      if (!user) {
+        return new Response(JSON.stringify({ error: 'Unauthorized. Please sign in.' }), { status: 401, headers });
+      }
       const targetId = parts[2];
       if (!targetId) {
         return new Response(JSON.stringify({ error: 'App ID required' }), { status: 400, headers });
       }
       try {
-        await deleteApp(env.DB, targetId, user?.id);
+        await deleteApp(env.DB, targetId, user.id);
         return new Response(JSON.stringify({ status: 'deleted', id: targetId }), { headers });
       } catch (err) {
         return new Response(JSON.stringify({ error: err.message }), { status: 403, headers });
