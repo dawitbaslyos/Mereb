@@ -29,16 +29,7 @@ const STORAGE_KEY_GAMES = 'mereb_cloud_games';
 const STORAGE_KEY_TOKEN = 'mereb_cloud_token';
 export const CLOUD_EDGE_HOST = 'https://mereb-signaling.dawitbaslyos.workers.dev';
 
-const DEFAULT_GAMES = [
-  {
-    id: 'app_starter',
-    name: 'Starter App',
-    apiKey: 'pk_live_mereb_starter_key',
-    createdAt: '2026-10-22',
-    status: 'active',
-    apiLink: 'https://mereb-signaling.dawitbaslyos.workers.dev/api/apps/app_starter'
-  }
-];
+const DEFAULT_GAMES = [];
 
 export class AuthService {
   constructor() {
@@ -50,7 +41,7 @@ export class AuthService {
     this.activeRooms = [];
     this.recentLogs = [];
     this.cloudMetrics = {
-      totalGames: 1,
+      totalGames: 0,
       totalCCU: 0,
       totalActiveRooms: 0
     };
@@ -148,13 +139,9 @@ export class AuthService {
         });
         this.games = firestoreApps;
         this._saveGames();
-      } else if (this.games.length === 0 || (this.games.length === 1 && this.games[0].id === 'app_starter')) {
-        const starter = DEFAULT_GAMES[0];
-        await setDoc(doc(db, 'users', uid, 'apps', starter.id), {
-          ...starter,
-          ownerId: uid,
-          createdAt: new Date().toISOString().split('T')[0]
-        });
+      } else {
+        this.games = [];
+        this._saveGames();
       }
     } catch (err) {
       console.warn('Firestore loadApps notice:', err);
