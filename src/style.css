@@ -1591,3 +1591,7 @@ body.in-game-mode {
 .dash-toast-clean.fade-out {
   opacity: 0;
 }
+
+.game-row-card {
+  cursor: pointer;
+}

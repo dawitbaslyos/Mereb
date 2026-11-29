@@ -535,13 +535,25 @@ net.on('state', (peerId, state) => updateRemotePlayer(peerId, state));`;
       this._openCreateOrClaimModal('claim');
     });
 
-    // Open game detail
+    // Open game detail (clicking anywhere on the card or the Open button)
+    const openGameDetail = (gameId) => {
+      if (!gameId) return;
+      this.selectedGameId = gameId;
+      this.currentView = 'detail';
+      this.leaderboardLoadedFor = null;
+      this.render();
+    };
+
+    this.element.querySelectorAll('.game-row-card').forEach(card => {
+      card.addEventListener('click', () => {
+        openGameDetail(card.dataset.gameId);
+      });
+    });
+
     this.element.querySelectorAll('.btn-open-detail').forEach(btn => {
-      btn.addEventListener('click', () => {
-        this.selectedGameId = btn.dataset.gameId;
-        this.currentView = 'detail';
-        this.leaderboardLoadedFor = null;
-        this.render();
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openGameDetail(btn.dataset.gameId);
       });
     });
 
