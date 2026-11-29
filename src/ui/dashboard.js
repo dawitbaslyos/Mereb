@@ -304,8 +304,6 @@ export class DashboardUI {
     const gameRooms = activeRooms.filter(r => r.appId === game.id);
     const liveCCU = game.activeCCU ?? gameRooms.reduce((sum, r) => sum + (r.playerCount || 0), 0);
     const liveRoomCount = game.activeRooms ?? gameRooms.length;
-    const aiPrompt = this._buildAiPrompt(game);
-    const codeSnippet = this._buildCodeSnippet(game, this.activeCodeTab);
 
     return `
       <div class="dash-detail-clean">
@@ -378,28 +376,14 @@ export class DashboardUI {
 
         <!-- 2. Instant Integration -->
         <section class="dash-section-card">
-          <div class="dash-section-head">
+          <div class="dash-section-head" style="align-items: center;">
             <div>
               <h2>Instant Integration</h2>
-              <p>Paste the AI prompt into Cursor, Claude, or Windsurf, or use the SDK directly.</p>
+              <p>Copy the AI prompt and paste it into Cursor, Claude, or Windsurf.</p>
             </div>
-            <button class="origin-btn origin-btn-primary origin-btn-sm" id="btn-copy-ai-prompt" type="button">
+            <button class="origin-btn origin-btn-primary" id="btn-copy-ai-prompt" data-game-id="${this._escapeHtml(game.id)}" type="button">
               Copy AI Prompt
             </button>
-          </div>
-
-          <pre class="dash-code-box" id="ai-prompt-preview">${this._escapeHtml(aiPrompt)}</pre>
-
-          <div class="sdk-snippet-block">
-            <div class="sdk-tabs-row">
-              <div class="sdk-tabs">
-                <button class="sdk-tab-btn ${this.activeCodeTab === 'js' ? 'active' : ''}" data-code-tab="js" type="button">JavaScript / Three.js</button>
-                <button class="sdk-tab-btn ${this.activeCodeTab === 'godot' ? 'active' : ''}" data-code-tab="godot" type="button">Godot 4</button>
-                <button class="sdk-tab-btn ${this.activeCodeTab === 'unity' ? 'active' : ''}" data-code-tab="unity" type="button">Unity WebGL</button>
-              </div>
-              <button class="origin-copy-pill" id="btn-copy-sdk-code" type="button">Copy Snippet</button>
-            </div>
-            <pre class="dash-code-box" id="sdk-code-preview">${this._escapeHtml(codeSnippet)}</pre>
           </div>
         </section>
 
@@ -577,27 +561,12 @@ net.on('state', (peerId, state) => updateRemotePlayer(peerId, state));`;
     });
 
     // Copy AI Prompt
-    this.element.querySelector('#btn-copy-ai-prompt')?.addEventListener('click', () => {
-      const pre = this.element.querySelector('#ai-prompt-preview');
-      if (pre) {
-        navigator.clipboard.writeText(pre.textContent);
+    this.element.querySelector('#btn-copy-ai-prompt')?.addEventListener('click', (e) => {
+      const gameId = e.currentTarget.dataset.gameId;
+      const game = auth.getGames().find(g => g.id === gameId);
+      if (game) {
+        navigator.clipboard.writeText(this._buildAiPrompt(game));
         this._showToast('AI prompt copied to clipboard');
-      }
-    });
-
-    // SDK Code tabs & copy
-    this.element.querySelectorAll('[data-code-tab]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        this.activeCodeTab = btn.dataset.codeTab;
-        this.render();
-      });
-    });
-
-    this.element.querySelector('#btn-copy-sdk-code')?.addEventListener('click', () => {
-      const pre = this.element.querySelector('#sdk-code-preview');
-      if (pre) {
-        navigator.clipboard.writeText(pre.textContent);
-        this._showToast('Code snippet copied');
       }
     });
 
